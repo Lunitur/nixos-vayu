@@ -132,10 +132,24 @@ findmnt -R /mnt
 
 Confirm both mounts point to the phone, then install.
 
+On NixOS, run the installed `nixos-install` command.
+
+```sh
+sudo nixos-install \
+  --root /mnt --system "$(readlink -f result)" --no-root-passwd --no-channel-copy
+```
+
+On other Linux distributions, use `nix shell` to run the installer.
+
 ```sh
 sudo "$(command -v nix)" --extra-experimental-features 'nix-command flakes' \
   shell --inputs-from ./phone nixpkgs#nix nixpkgs#nixos-install -c nixos-install \
   --root /mnt --system "$(readlink -f result)" --no-root-passwd
+```
+
+After either command succeeds, verify the bootloader and device tree on the mounted ESP.
+
+```sh
 ls /mnt/boot/EFI/BOOT/BOOTAA64.EFI
 grep '^devicetree ' /mnt/boot/loader/entries/*.conf
 ```
