@@ -1,0 +1,191 @@
+diff --git a/q6voiced.c b/q6voiced.c
+index d89a1a8..9b3ab7c 100644
+--- a/q6voiced.c
++++ b/q6voiced.c
+@@ -1,20 +1,150 @@
+ // SPDX-License-Identifier: MIT
+ #include <stdbool.h>
++#include <stdatomic.h>
++#include <stdint.h>
+ #include <stdio.h>
++#include <unistd.h>
+ #include <dbus/dbus.h>
+ #include <string.h>
+ #include <alsa/asoundlib.h>
++#include <pthread.h>
+ 
+ struct q6voiced {
+ 	char card[64];
++	char tone_card[64];
+ 	snd_pcm_t *tx, *rx;
++	snd_pcm_t *tone;
++	pthread_t tone_thread;
++	atomic_bool tone_running;
++	bool tone_thread_started;
+ };
+ 
++static int q6voiced_tone_route(struct q6voiced *v, bool enable)
++{
++	snd_ctl_elem_value_t *value;
++	snd_ctl_t *ctl;
++	char card[64];
++	char *comma;
++	int err;
++
++	strlcpy(card, v->tone_card, sizeof(card));
++	comma = strchr(card, ',');
++	if (comma)
++		*comma = '\0';
++
++	err = snd_ctl_open(&ctl, card, 0);
++	if (err < 0)
++		return err;
++
++	snd_ctl_elem_value_alloca(&value);
++	snd_ctl_elem_value_set_interface(value, SND_CTL_ELEM_IFACE_MIXER);
++	snd_ctl_elem_value_set_name(
++		value, "VOICE_PLAYBACK_TX Audio Mixer MultiMedia2");
++	snd_ctl_elem_value_set_boolean(value, 0, enable);
++	err = snd_ctl_elem_write(ctl, value);
++	snd_ctl_close(ctl);
++
++	return err;
++}
++
++static void *q6voiced_tone(void *data)
++{
++	struct q6voiced *v = data;
++	int16_t samples[80];
++	uint64_t sample = 0;
++
++	while (atomic_load(&v->tone_running)) {
++		snd_pcm_sframes_t frames;
++		unsigned int i;
++
++		for (i = 0; i < 80; ++i, ++sample) {
++			/* Distinctive 1 kHz tone: one second on, one off. */
++			if ((sample / 8000) & 1)
++				samples[i] = 0;
++			else
++				samples[i] = ((sample / 4) & 1) ? 4096 : -4096;
++		}
++
++		frames = snd_pcm_writei(v->tone, samples, 80);
++		if (frames == -EAGAIN) {
++			usleep(2000);
++			continue;
++		}
++		if (frames < 0)
++			snd_pcm_recover(v->tone, frames, 1);
++	}
++
++	return NULL;
++}
++
++static void q6voiced_start_tone(struct q6voiced *v)
++{
++	unsigned int i;
++	int err;
++
++	if (!v->tone_card[0])
++		return;
++
++	err = q6voiced_tone_route(v, true);
++	if (err < 0)
++		fprintf(stderr, "Failed to route uplink test tone: %s\n",
++			snd_strerror(err));
++
++	err = snd_pcm_open(&v->tone, v->tone_card, SND_PCM_STREAM_PLAYBACK, 0);
++	if (err >= 0)
++		err = snd_pcm_set_params(v->tone, SND_PCM_FORMAT_S16_LE,
++					 SND_PCM_ACCESS_RW_INTERLEAVED, 1, 8000,
++					 0, 100000);
++	if (err >= 0) {
++		atomic_store(&v->tone_running, true);
++		err = pthread_create(&v->tone_thread, NULL, q6voiced_tone, v);
++	}
++	if (err) {
++		fprintf(stderr, "Failed to start uplink test tone: %s\n",
++			snd_strerror(err < 0 ? err : -err));
++		return;
++	}
++
++	v->tone_thread_started = true;
++
++	/*
++	 * The DSP is asked to mix this pseudoport into the uplink while the
++	 * voice path is set up, i.e. as soon as both voice PCMs are open, so
++	 * the AFE pseudoport has to be running before that. Wait for it.
++	 */
++	for (i = 0; i < 100; ++i) {
++		if (snd_pcm_state(v->tone) == SND_PCM_STATE_RUNNING)
++			return;
++		usleep(5000);
++	}
++
++	fprintf(stderr, "Uplink test tone did not reach the running state\n");
++}
++
++static void q6voiced_stop_tone(struct q6voiced *v)
++{
++	if (v->tone_thread_started) {
++		atomic_store(&v->tone_running, false);
++		snd_pcm_drop(v->tone);
++		pthread_join(v->tone_thread, NULL);
++		v->tone_thread_started = false;
++	}
++	if (v->tone) {
++		snd_pcm_close(v->tone);
++		v->tone = NULL;
++	}
++	if (v->tone_card[0])
++		q6voiced_tone_route(v, false);
++}
++
+ static void q6voiced_open(struct q6voiced *v)
+ {
+ 	if (v->tx)
+ 		return; /* Already active */
+ 
++	/* Runs before the voice path is set up, see q6voiced_start_tone(). */
++	q6voiced_start_tone(v);
++
+ 	/*
+ 	 * Opening the PCM devices sets the routing up, but ASoC only triggers
+ 	 * the backends once the (hostless) frontend is started. On qdsp6 that
+@@ -47,6 +177,7 @@ static void q6voiced_open(struct q6voiced *v)
+ 	return;
+ 
+ error:
++	q6voiced_stop_tone(v);
+ 	if (v->tx) {
+ 		snd_pcm_close(v->tx);
+ 		v->tx = NULL;
+@@ -62,6 +193,7 @@ static void q6voiced_close(struct q6voiced *v)
+ 	if (!v->tx)
+ 		return; /* Not active */
+ 
++	q6voiced_stop_tone(v);
+ 	snd_pcm_close(v->tx);
+ 	snd_pcm_close(v->rx);
+ 	v->rx = v->tx = NULL;
+@@ -132,12 +264,17 @@ int main(int argc, char **argv)
+ 	DBusConnection *conn;
+ 	DBusError err;
+ 
+-	if (argc != 2) {
+-		fprintf(stderr, "Usage: q6voiced hw:<card>,<device>\n");
++	if (argc < 2 || argc > 3) {
++		fprintf(stderr,
++			"Usage: q6voiced <voice-pcm> [uplink-test-pcm]\n");
+ 		return 1;
+ 	}
+ 
++	setvbuf(stdout, NULL, _IOLBF, 0);
++	setvbuf(stderr, NULL, _IOLBF, 0);
+ 	strlcpy(v.card, argv[1], sizeof(v.card) - 1);
++	if (argc == 3)
++		strlcpy(v.tone_card, argv[2], sizeof(v.tone_card) - 1);
+ 
+ 	// See: http://web.archive.org/web/20100309103206/http://dbus.freedesktop.org/doc/dbus/libdbus-tutorial.html
+ 	// "Receiving a Signal"

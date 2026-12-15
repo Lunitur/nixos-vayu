@@ -1,0 +1,58 @@
+diff --git a/src/widgets/shutter_button.rs b/src/widgets/shutter_button.rs
+index 69194f7..3773c80 100644
+--- a/src/widgets/shutter_button.rs
++++ b/src/widgets/shutter_button.rs
+@@ -291,39 +291,18 @@ impl ShutterButton {
+ 
+     fn draw_border(&self, snapshot: &gtk::Snapshot, size: f32, border_width: f32) {
+-        let snap = gtk::Snapshot::new();
+-
+-        let countdown = self.countdown_ani().value() as f32;
+-
+-        let rect = graphene::Rect::new(0.0, 0.0, size, size);
+-        let center = graphene::Point::new(size / 2.0, size / 2.0);
+-
+-        let s = graphene::Size::new(size / 2.0, size / 2.0);
+-        let rounded = gsk::RoundedRect::new(rect, s, s, s, s);
+-
+-        snap.push_mask(gsk::MaskMode::Alpha);
+-
+-        snap.append_border(&rounded, &[border_width; 4], &[gdk::RGBA::BLACK; 4]);
+-
+-        snap.pop();
+-
+-        let color = self.color();
+-
+-        let stop0 = gsk::ColorStop::new(countdown, color);
+-        let stop1 = gsk::ColorStop::new(countdown, gdk::RGBA::TRANSPARENT);
+-
+-        snap.append_conic_gradient(&rect, &center, 0.0, &[stop0, stop1]);
+-
+-        snap.pop(); // Pop the mask.
+-
+-        // FIXME We draw the border to a texture and then we attach it to the
+-        // snapshot to avoid the issue discussed at
+-        // https://gitlab.gnome.org/GNOME/gtk/-/issues/5755
+-        if let Some(node) = snap.to_node() {
+-            let native = self.root().and_upcast::<gtk::Native>().unwrap();
+-            if let Some(renderer) = native.renderer() {
+-                let texture = renderer.render_texture(node, Some(&rect));
+-
+-                snapshot.append_texture(&texture, &rect);
+-            }
++        use std::f64::consts::{FRAC_PI_2, TAU};
++
++        // Rendering a separate GL texture during snapshot can lose the current context.
++        let cr = snapshot.append_cairo(&graphene::Rect::new(0.0, 0.0, size, size));
++        let center = f64::from(size) / 2.0;
++        let width = f64::from(border_width);
++        let start = -FRAC_PI_2;
++        let end = start + TAU * self.countdown_ani().value();
++
++        cr.set_source_color(&self.color());
++        cr.set_line_width(width);
++        cr.arc(center, center, center - width / 2.0, start, end);
++        if let Err(err) = cr.stroke() {
++            log::warn!("Failed to draw shutter border: {err}");
+         }
+     }

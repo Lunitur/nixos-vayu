@@ -1,0 +1,132 @@
+diff --git a/aperture/src/camera.rs b/aperture/src/camera.rs
+index 6aa9e75..28737c0 100644
+--- a/aperture/src/camera.rs
++++ b/aperture/src/camera.rs
+@@ -150,10 +150,18 @@ impl Camera {
+         Ok(element)
+     }
+ 
+-    pub(crate) fn best_caps(&self) -> gst::Caps {
++    pub(crate) fn best_caps(&self, photo: bool) -> gst::Caps {
+         let caps = self
+             .caps()
+             .unwrap_or_else(|| gst::Caps::builder("video/x-raw").build());
++        // Constrain the source itself. A downstream size request can upscale the preview.
++        let caps = if photo
++            && matches!(self.location(), crate::CameraLocation::Front | crate::CameraLocation::Back)
++        {
++            utils::caps::photo_caps(&caps).unwrap_or(caps)
++        } else {
++            caps
++        };
+         let highest_res_caps = utils::caps::filter_caps(caps);
+         log::debug!("Using caps: {highest_res_caps:#?}");
+ 
+diff --git a/aperture/src/utils.rs b/aperture/src/utils.rs
+index 72ab13b..cc22481 100644
+--- a/aperture/src/utils.rs
++++ b/aperture/src/utils.rs
+@@ -29,6 +29,20 @@ pub(crate) mod caps {
+         caps.intersect_with_mode(&crate::SUPPORTED_CAPS, gst::CapsIntersectMode::First)
+     }
+ 
++    pub(crate) fn photo_caps(caps: &gst::Caps) -> Option<gst::Caps> {
++        let (width, height) = caps
++            .iter()
++            .filter(|s| s.has_name("video/x-raw"))
++            .filter_map(|s| Some((s.get::<i32>("width").ok()?, s.get::<i32>("height").ok()?)))
++            .max_by_key(|&(w, h)| i64::from(w) * i64::from(h))?;
++        let size = gst::Caps::builder("video/x-raw")
++            .field("width", width)
++            .field("height", height)
++            .build();
++
++        Some(caps.intersect_with_mode(&size, gst::CapsIntersectMode::First))
++    }
++
+     pub(crate) fn best_mode(caps: &gst::Caps) -> Option<Size> {
+         const MIN_WIDTH: i32 = 640;
+         const MIN_HEIGHT: i32 = 480;
+@@ -197,6 +211,20 @@ pub fn is_hardware_encoding_supported(format: crate::VideoFormat) -> bool {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn test_photo_caps() {
++        gst::init().unwrap();
++        let modes = "video/x-raw,width=1920,height=1080,framerate=30/1; \
++                     video/x-raw,width=7992,height=6000,framerate=5/1; \
++                     video/x-raw,width=7680,height=4320,framerate=15/1"
++            .parse::<gst::Caps>().unwrap();
++        let photo = caps::photo_caps(&modes).unwrap();
++        assert_eq!(photo.size(), 1);
++        assert_eq!(caps::best_mode(&photo), Some(Size { width: 7992, height: 6000 }));
++        assert_eq!(caps::best_mode(&modes), Some(Size { width: 1920, height: 1080 }));
++        assert!(caps::photo_caps(&gst::Caps::new_empty()).is_none());
++    }
++
+     #[test]
+     fn test_is_infrared() {
+         gst::init().expect("Failed to initialize gst");
+diff --git a/aperture/src/viewfinder.rs b/aperture/src/viewfinder.rs
+index 0cdc0f5..6d3688d 100644
+--- a/aperture/src/viewfinder.rs
++++ b/aperture/src/viewfinder.rs
+@@ -66,6 +66,7 @@ mod imp {
+ 
+         pub is_stopping_recording: Cell<bool>,
+         pub is_taking_picture: Cell<bool>,
++        pub prefer_framerate: Cell<bool>,
+         pub is_front_camera: Cell<bool>,
+ 
+         pub timeout_handler: RefCell<Option<glib::SourceId>>,
+@@ -1197,6 +1198,27 @@ impl Viewfinder {
+         Ok(wrappercamerabinsrc)
+     }
+ 
++    pub fn set_prefer_framerate(&self, prefer: bool) {
++        let imp = self.imp();
++        if imp.prefer_framerate.replace(prefer) == prefer {
++            return;
++        }
++
++        if let (Some(filter), Some(camera)) = (imp.capsfilter.get(), self.camera()) {
++            let running = matches!(
++                imp.camerabin().current_state(),
++                gst::State::Playing | gst::State::Paused
++            );
++            if running {
++                self.stop_stream();
++            }
++            filter.set_property("caps", camera.best_caps(!prefer));
++            if running {
++                self.start_stream();
++            }
++        }
++    }
++
+     fn setup_camera_element(&self, camera: &crate::Camera) -> Result<(), glib::BoolError> {
+         let imp = self.imp();
+ 
+@@ -1212,7 +1234,7 @@ impl Viewfinder {
+         }
+ 
+         if let Some(capsfilter) = imp.capsfilter.get() {
+-            let caps = camera.best_caps();
++            let caps = camera.best_caps(!imp.prefer_framerate.get());
+             capsfilter.set_property("caps", &caps);
+         }
+ 
+diff --git a/src/widgets/camera.rs b/src/widgets/camera.rs
+index 5108426..b1b4317 100644
+--- a/src/widgets/camera.rs
++++ b/src/widgets/camera.rs
+@@ -92,6 +92,8 @@ mod imp {
+     impl Camera {
+         fn set_capture_mode(&self, capture_mode: crate::CaptureMode) {
+             if capture_mode != self.capture_mode.replace(capture_mode) {
++                self.viewfinder
++                    .set_prefer_framerate(capture_mode != CaptureMode::Picture);
+                 match capture_mode {
+                     CaptureMode::Picture => {
+                         self.obj().set_shutter_mode(crate::ShutterMode::Picture);

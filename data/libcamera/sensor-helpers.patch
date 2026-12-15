@@ -1,0 +1,62 @@
+diff --git a/src/ipa/libipa/camera_sensor_helper.cpp b/src/ipa/libipa/camera_sensor_helper.cpp
+index 359040e..ce000c2 100644
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -690,6 +690,18 @@ public:
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("imx678", CameraSensorHelperImx678)
+ 
++class CameraSensorHelperImx582 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperImx582()
++	{
++		/* From datasheet: 64 at 10bits. */
++		blackLevel_ = 4096;
++		gain_ = AnalogueGainLinear{ 0, 1024, -1, 1024 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("imx582", CameraSensorHelperImx582)
++
+ class CameraSensorHelperImx708 : public CameraSensorHelper
+ {
+ public:
+@@ -851,6 +863,18 @@ public:
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("ov64a40", CameraSensorHelperOv64a40)
+ 
++class CameraSensorHelperOv8856 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperOv8856()
++	{
++		/* From Linux kernel driver: 0x40 at 10bits. */
++		blackLevel_ = 4096;
++		gain_ = AnalogueGainLinear{ 1, 0, 0, 128 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("ov8856", CameraSensorHelperOv8856)
++
+ class CameraSensorHelperOv8858 : public CameraSensorHelper
+ {
+ public:
+@@ -887,6 +911,19 @@ public:
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("ov13858", CameraSensorHelperOv13858)
+ 
++class CameraSensorHelperS5k3t2 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperS5k3t2()
++	{
++		/* From vendor driver: 64 at 10bits. */
++		blackLevel_ = 4096;
++		/* Gain register is gain * 32, range 32..512. */
++		gain_ = AnalogueGainLinear{ 1, 0, 0, 32 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("s5k3t2", CameraSensorHelperS5k3t2)
++
+ class CameraSensorHelperVd55g1 : public CameraSensorHelper
+ {
+ public:

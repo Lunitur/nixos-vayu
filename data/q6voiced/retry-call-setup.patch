@@ -1,0 +1,122 @@
+Subject: q6voiced: retry audio setup while a call remains active
+
+Drain call state changes before opening PCMs, including while waiting for the
+profile switch. Retry failed setup without another ModemManager state change.
+
+--- a/q6voiced.c
++++ b/q6voiced.c
+@@ -18,6 +18,8 @@
+ 	atomic_bool tone_running;
+ 	bool tone_thread_started;
+ 	bool tone_restore_mic;
++	bool call_active;
++	DBusConnection *system_bus;
+ };
+ 
+ static int q6voiced_tone_route(struct q6voiced *v, bool enable)
+@@ -197,6 +199,8 @@
+ 	return success;
+ }
+ 
++static void q6voiced_dispatch_pending(struct q6voiced *v);
++
+ static void q6voiced_open(struct q6voiced *v)
+ {
+ 	if (v->tx)
+@@ -205,6 +209,11 @@
+ 	/* Profile switching probes capture hardware; finish it before voice starts. */
+ 	if (!q6voiced_select_mode(1))
+ 		return;
++	q6voiced_dispatch_pending(v);
++	if (!v->call_active) {
++		q6voiced_select_mode(0);
++		return;
++	}
+ 
+ 	/* Runs before the voice path is set up, see q6voiced_start_tone(). */
+ 	q6voiced_start_tone(v);
+@@ -295,9 +304,9 @@
+ 	// Check if the message is a signal from the correct interface and with the correct name
+ 	// TODO: Should we also check the call state for oFono?
+ 	if (dbus_message_is_signal(msg, "org.ofono.VoiceCallManager", "CallAdded")) {
+-		q6voiced_open(v);
++		v->call_active = true;
+ 	} else if (dbus_message_is_signal(msg, "org.ofono.VoiceCallManager", "CallRemoved")) {
+-		q6voiced_close(v);
++		v->call_active = false;
+ 	} else if (dbus_message_is_signal(msg, "org.freedesktop.ModemManager1.Call", "StateChanged")) {
+ 		/*
+ 		 * For ModemManager call objects are created in advance
+@@ -315,10 +324,23 @@
+ 		if (old_state == new_state)
+ 			return; /* No change */
+ 
+-		if (mm_state_is_active(new_state))
+-			q6voiced_open(v);
+-		else if (mm_state_is_active(old_state) && !mm_state_is_active(new_state))
+-			q6voiced_close(v);
++		v->call_active = mm_state_is_active(new_state);
++	}
++}
++
++static void q6voiced_dispatch_pending(struct q6voiced *v)
++{
++	DBusError error = DBUS_ERROR_INIT;
++	DBusMessage *message;
++
++	dbus_connection_read_write(v->system_bus, 0);
++	while ((message = dbus_connection_pop_message(v->system_bus))) {
++		handle_signal(v, message, &error);
++		if (dbus_error_is_set(&error)) {
++			fprintf(stderr, "Failed to handle signal: %s\n", error.message);
++			dbus_error_free(&error);
++		}
++		dbus_message_unref(message);
+ 	}
+ }
+ 
+@@ -326,7 +348,6 @@
+ {
+ 	struct q6voiced v = {0};
+ 
+-	DBusMessage *msg;
+ 	DBusConnection *conn;
+ 	DBusError err;
+ 
+@@ -355,6 +376,7 @@
+ 	}
+ 	if (!conn)
+ 		return 1;
++	v.system_bus = conn;
+ 
+ 	dbus_bus_add_match(conn, "type='signal',interface='org.ofono.VoiceCallManager'", &err);
+ 	dbus_bus_add_match(conn, "type='signal',interface='org.freedesktop.ModemManager1.Call'", &err);
+@@ -366,18 +388,17 @@
+ 	}
+ 
+ 	// Loop listening for signals being emmitted
+-	while (dbus_connection_read_write(conn, -1)) {
+-		// We need to process all received messages
+-		while (msg = dbus_connection_pop_message(conn)) {
+-			handle_signal(&v, msg, &err);
+-			if (dbus_error_is_set(&err)) {
+-				fprintf(stderr, "Failed to handle signal: %s\n", err.message);
+-				dbus_error_free(&err);
+-			}
+-
+-			dbus_message_unref(msg);
+-		}
++	while (dbus_connection_read_write(conn,
++			v.call_active && !v.tx ? 1000 : -1)) {
++		q6voiced_dispatch_pending(&v);
++
++		/* Retry a failed profile/PCM setup while the call is still active. */
++		if (v.call_active)
++			q6voiced_open(&v);
++		else
++			q6voiced_close(&v);
+ 	}
++	q6voiced_close(&v);
+ 
+ 	return 0;
+ }

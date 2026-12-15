@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: CC0-1.0
+# OV8856 (vayu rear ultrawide) soft IPA tuning.
+# CCMs extracted from stock vayu Qualcomm chromatix
+# (com.qti.tuned.vayu_sunny_ov8856.bin, table @0x3ff50): row-major,
+# rows sum to 1, applied to white-balanced RGB, zero offsets.
+# CT labels = canonical illuminants for the chromatix CCT trigger bands
+# (H <=2500, A 2800-3200, TL84 3600-4200, D50 4700-5300, D65 5800-10000).
+%YAML 1.1
+---
+version: 1
+algorithms:
+  - BlackLevel:
+  - Awb:
+      # Stock refPtV1 @0x6ae588, R/G and B/G for A, TL84, D50 and D65.
+      whitePoints:
+        - ct: 2856
+          ratios: [ 0.783220, 0.484973 ]
+        - ct: 4000
+          ratios: [ 0.619780, 0.560474 ]
+        - ct: 5000
+          ratios: [ 0.518826, 0.693874 ]
+        - ct: 6500
+          ratios: [ 0.432022, 0.839026 ]
+  - Ccm:
+      ccms:
+        - ct: 2300
+          ccm: [ 2.2181, -1.2607,  0.0426,
+                -0.2779,  1.1805,  0.0975,
+                -0.1949, -1.8340,  3.0290 ]
+        - ct: 2856
+          ccm: [ 1.6942, -0.6314, -0.0628,
+                -0.2217,  1.1502,  0.0715,
+                -0.0072, -1.3015,  2.3087 ]
+        - ct: 4000
+          ccm: [ 1.8550, -1.1083,  0.2534,
+                -0.2544,  1.1990,  0.0553,
+                 0.0943, -1.1657,  2.0714 ]
+        - ct: 5000
+          ccm: [ 1.8598, -1.1511,  0.2913,
+                -0.2798,  1.2591,  0.0206,
+                 0.0955, -1.1501,  2.0546 ]
+        - ct: 6500
+          ccm: [ 1.8479, -0.8906,  0.0427,
+                -0.1152,  1.2820, -0.1668,
+                 0.0849, -0.9892,  1.9043 ]
+  - Adjust:
+  - Agc:
+...

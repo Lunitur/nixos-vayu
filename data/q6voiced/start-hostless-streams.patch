@@ -1,0 +1,37 @@
+diff --git a/q6voiced.c b/q6voiced.c
+index 072dd7f..d89a1a8 100644
+--- a/q6voiced.c
++++ b/q6voiced.c
+@@ -16,12 +16,17 @@ static void q6voiced_open(struct q6voiced *v)
+ 		return; /* Already active */
+ 
+ 	/*
+-	 * Opening the PCM devices starts the stream.
++	 * Opening the PCM devices sets the routing up, but ASoC only triggers
++	 * the backends once the (hostless) frontend is started. On qdsp6 that
++	 * trigger is what makes the codec enable its SLIMbus TX data stream,
++	 * so without snd_pcm_start() the microphone never reaches the ADSP
++	 * vocproc and the far end hears silence.
+ 	 * This should be replaced by a codec2codec link probably.
+ 	 */
+ 	if (snd_pcm_open(&v->tx, v->card, SND_PCM_STREAM_CAPTURE, SND_PCM_NONBLOCK) < 0 ||
+ 	    snd_pcm_set_params(v->tx, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 1, 8000, 0, 500000) < 0 ||
+-	    snd_pcm_prepare(v->tx) < 0) {
++	    snd_pcm_prepare(v->tx) < 0 ||
++	    snd_pcm_start(v->tx) < 0) {
+ 		perror("Failed to open tx");
+ 		goto error;
+ 	}
+@@ -32,6 +37,12 @@ static void q6voiced_open(struct q6voiced *v)
+ 		goto error;
+ 	}
+ 
++	/*
++	 * Playback needs no start: a hostless frontend has nothing to write,
++	 * so starting it just underruns (-EPIPE). Its backend is triggered by
++	 * whatever else plays on the same route.
++	 */
++
+ 	printf("PCM devices were opened.\n");
+ 	return;
+ 

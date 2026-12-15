@@ -1,0 +1,250 @@
+Subject: [PATCH] softisp: estimate white balance from neutral regions
+
+Use per-sensor R/G and B/G references to reject subject colours, and
+drive gains and CCM selection from the same filtered temperature.
+Keep grey-world AWB for tuning files without white points.
+
+Local Vayu change against libcamera 0.8.0 after af.patch.
+
+diff --git a/include/libcamera/internal/software_isp/swisp_stats.h b/include/libcamera/internal/software_isp/swisp_stats.h
+index 9f4f913..025a5c0 100644
+--- a/include/libcamera/internal/software_isp/swisp_stats.h
++++ b/include/libcamera/internal/software_isp/swisp_stats.h
+@@ -60,6 +60,15 @@ struct SwIspStats {
+ 	/* Central green-channel gradient and signal energy, before ISP gains. */
+ 	uint64_t focusGradient;
+ 	uint64_t focusEnergy;
++
++	/* Raw colour sums by region, before white balance. */
++	struct Region {
++		RGB<uint32_t> sum;
++		uint32_t count;
++	};
++	static constexpr unsigned int kColumns = 16;
++	static constexpr unsigned int kRows = 12;
++	std::array<std::array<Region, kColumns>, kRows> regions;
+ };
+ 
+ } /* namespace libcamera */
+diff --git a/src/ipa/softisp/algorithms/awb.cpp b/src/ipa/softisp/algorithms/awb.cpp
+index fb9bcb0..9b52890 100644
+--- a/src/ipa/softisp/algorithms/awb.cpp
++++ b/src/ipa/softisp/algorithms/awb.cpp
+@@ -7,6 +7,9 @@
+ 
+ #include "awb.h"
+ 
++#include <algorithm>
++#include <cmath>
++#include <iterator>
+ #include <stdint.h>
+ 
+ #include <libcamera/base/log.h>
+@@ -70,12 +73,90 @@ private:
+ 	double bg_;
+ };
+ 
++void Awb::setTemperature(IPAContext &context, unsigned int temperature)
++{
++	const Ratios &white = whites_.getInterpolated(temperature);
++	auto &awb = context.activeState.awb.automatic;
++	awb.colourTemperature = temperature;
++	awb.gains = { { 1.0 / white.x(), 1.0f, 1.0 / white.y() } };
++}
++
++/* Project R/G and B/G onto the nearest calibrated illuminant segment. */
++float Awb::estimateTemperature(const Ratios &colour) const
++{
++	const auto &points = whites_.data();
++	float best = 0.08f * 0.08f;
++	float temperature = 0;
++	for (auto it = std::next(points.begin()); it != points.end(); ++it) {
++		const auto &[ct, white] = *std::prev(it);
++		const Ratios line = it->second - white;
++		const Ratios delta = colour - white;
++		const float lengthSquared = line.dot(line);
++		if (!lengthSquared)
++			continue;
++
++		const float t = std::clamp(delta.dot(line) / lengthSquared, 0.0f, 1.0f);
++		const float distance = (delta - line * t).length2();
++		if (distance < best) {
++			best = distance;
++			temperature = ct + t * (it->first - ct);
++		}
++	}
++
++	return temperature;
++}
++
++void Awb::updateTemperature(IPAContext &context, const SwIspStats &stats)
++{
++	const float black = context.activeState.blc.level;
++	float total = 0;
++	unsigned int votes = 0;
++
++	for (const auto &row : stats.regions) {
++		for (const auto &region : row) {
++			if (region.count < 16)
++				continue;
++
++			const float offset = black * region.count;
++			const float green = region.sum.g() - offset;
++			if (green < 12.0f * region.count)
++				continue;
++
++			const Ratios colour{ { (region.sum.r() - offset) / green,
++					       (region.sum.b() - offset) / green } };
++			const float temperature = estimateTemperature(colour);
++			if (temperature) {
++				total += temperature;
++				++votes;
++			}
++		}
++	}
++
++	/* Hold in strongly coloured scenes. Statistics arrive every fourth frame. */
++	if (votes >= 4) {
++		const float current = context.activeState.awb.automatic.colourTemperature;
++		setTemperature(context, std::lround(std::lerp(current, total / votes, 0.2f)));
++	}
++}
++
+ /**
+  * \copydoc libcamera::ipa::Algorithm::init
+  */
+ int Awb::init(IPAContext &context, const ValueNode &tuningData)
+ {
+-	return awbAlgo_.init(tuningData, context.ctrlMap);
++	int ret = awbAlgo_.init(tuningData, context.ctrlMap);
++	if (ret || !tuningData.contains("whitePoints"))
++		return ret;
++
++	ret = whites_.readYaml(tuningData["whitePoints"], "ct", "ratios");
++	if (ret)
++		return ret;
++
++	for (const auto &[ct, ratios] : whites_.data()) {
++		if (!ct || !(ratios.x() > 0 && ratios.y() > 0))
++			return -EINVAL;
++	}
++	return whites_.data().size() >= 2 ? 0 : -EINVAL;
+ }
+ 
+ /**
+@@ -84,7 +165,10 @@ int Awb::init(IPAContext &context, const ValueNode &tuningData)
+ int Awb::configure(IPAContext &context,
+ 		   [[maybe_unused]] const IPAConfigInfo &configInfo)
+ {
+-	return awbAlgo_.configure(context.activeState.awb);
++	int ret = awbAlgo_.configure(context.activeState.awb);
++	if (!ret && !whites_.data().empty())
++		setTemperature(context, 5000);
++	return ret;
+ }
+ 
+ /**
+@@ -157,6 +241,17 @@ void Awb::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
+ 		  IPAFrameContext &frameContext, const SwIspStats *stats,
+ 		  ControlList &metadata)
+ {
++	if (!whites_.data().empty()) {
++		const auto &awb = frameContext.awb;
++		metadata.set(controls::AwbEnable, awb.autoEnabled);
++		metadata.set(controls::ColourGains, { static_cast<float>(awb.gains.r()),
++						      static_cast<float>(awb.gains.b()) });
++		metadata.set(controls::ColourTemperature, awb.colourTemperature);
++		if (awb.autoEnabled && stats->valid)
++			updateTemperature(context, *stats);
++		return;
++	}
++
+ 	SoftIspAwbStats awbStats = calculateRgbMeans(context, stats);
+ 
+ 	awbAlgo_.process(context.activeState.awb, frameContext.awb, awbStats,
+diff --git a/src/ipa/softisp/algorithms/awb.h b/src/ipa/softisp/algorithms/awb.h
+index c92bdbf..f333b4f 100644
+--- a/src/ipa/softisp/algorithms/awb.h
++++ b/src/ipa/softisp/algorithms/awb.h
+@@ -14,6 +14,7 @@
+ 
+ #include "libipa/awb.h"
+ #include "libipa/fixedpoint.h"
++#include "libipa/interpolator.h"
+ #include "softisp/ipa_context.h"
+ 
+ #include "algorithm.h"
+@@ -48,6 +49,13 @@ public:
+ 		     ControlList &metadata) override;
+ 
+ private:
++	using Ratios = Vector<float, 2>;
++	Interpolator<Ratios> whites_;
++
++	float estimateTemperature(const Ratios &colour) const;
++	void setTemperature(IPAContext &context, unsigned int temperature);
++	void updateTemperature(IPAContext &context, const SwIspStats &stats);
++
+ 	SoftIspAwbStats calculateRgbMeans(IPAContext &context,
+ 					  const SwIspStats *stats) const;
+ 
+diff --git a/src/libcamera/software_isp/swstats_cpu.cpp b/src/libcamera/software_isp/swstats_cpu.cpp
+index 450d601..7b13757 100644
+--- a/src/libcamera/software_isp/swstats_cpu.cpp
++++ b/src/libcamera/software_isp/swstats_cpu.cpp
+@@ -191,7 +191,11 @@ static constexpr unsigned int kBlueYMul = 29; /* 0.114 * 256 */
+ 	const unsigned int centre = window_.width / 8; \
+ 	const unsigned int radius = window_.width / 32; \
+ 	const bool focusRow = y >= window_.height * 3 / 8 && y < window_.height * 5 / 8; \
+-	int previousGreen = 0;
++	int previousGreen = 0;            \
++	constexpr unsigned int step = 4 * SwIspStats::kColumns; \
++	const unsigned int samplesPerRegion = utils::alignUp(window_.width, step) / step; \
++	unsigned int remaining = samplesPerRegion; \
++	auto *region = stats.regions[y * SwIspStats::kRows / window_.height].data();
+ 
+ #define SWSTATS_ACCUMULATE_LINE_STATS(div)      \
+ 	if (r < kSaturationThreshold * (div) && \
+@@ -200,7 +204,15 @@ static constexpr unsigned int kBlueYMul = 29; /* 0.114 * 256 */
+ 		sumR += r;                      \
+ 		sumG += g;                      \
+ 		sumB += b;                      \
++		region->sum.r() += r / (div);   \
++		region->sum.g() += g / (div);   \
++		region->sum.b() += b / (div);   \
++		region->count++;                \
+ 		nSamples++;                     \
++	}                                       \
++	if (!--remaining) {                     \
++		++region;                       \
++		remaining = samplesPerRegion;   \
+ 	}                                       \
+                                                 \
+ 	yVal = r * kRedYMul;                    \
+@@ -423,6 +435,7 @@ void SwStatsCpu::startFrame(uint32_t frame)
+ 		s.yHistogram.fill(0);
+ 		s.focusGradient = 0;
+ 		s.focusEnergy = 0;
++		s.regions = {};
+ 	}
+ }
+ 
+@@ -443,10 +456,18 @@ void SwStatsCpu::finishFrame(uint32_t frame, uint32_t bufferId)
+ 		sharedStats_->yHistogram.fill(0);
+ 		sharedStats_->focusGradient = 0;
+ 		sharedStats_->focusEnergy = 0;
++		sharedStats_->regions = {};
+ 		for (const auto &s : stats_) {
+ 			sharedStats_->sum_ += s.sum_;
+ 			sharedStats_->focusGradient += s.focusGradient;
+ 			sharedStats_->focusEnergy += s.focusEnergy;
++			for (unsigned int y = 0; y < SwIspStats::kRows; ++y) {
++				for (unsigned int x = 0; x < SwIspStats::kColumns; ++x) {
++					auto &region = sharedStats_->regions[y][x];
++					region.sum += s.regions[y][x].sum;
++					region.count += s.regions[y][x].count;
++				}
++			}
+ 			sharedStats_->numPixels_ += s.numPixels_;
+ 			for (unsigned int j = 0; j < SwIspStats::kYHistogramSize; j++)
+ 				sharedStats_->yHistogram[j] += s.yHistogram[j];

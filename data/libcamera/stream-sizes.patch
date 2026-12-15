@@ -1,0 +1,60 @@
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 35e0664..df1f3d5 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -1413,11 +1413,11 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
+ 			cfg.frameSize = format.planes[0].size;
+ 		}
+ 
++		/* A 48 MP RGBX frame takes 183 MiB. Bound the software ISP pool. */
++		const unsigned int maxBuffers = data_->swIsp_ && !raw && cfg.frameSize > 64 * 1024 * 1024
++							? kNumBuffersDefault : kNumBuffersMax;
+ 		const unsigned int bufferCount = cfg.bufferCount;
+-		if (!bufferCount)
+-			cfg.bufferCount = kNumBuffersDefault;
+-		else if (bufferCount > kNumBuffersMax)
+-			cfg.bufferCount = kNumBuffersMax;
++		cfg.bufferCount = bufferCount ? std::min(bufferCount, maxBuffers) : kNumBuffersDefault;
+ 
+ 		if (cfg.bufferCount != bufferCount) {
+ 			LOG(SimplePipeline, Debug)
+@@ -1505,7 +1505,7 @@ SimplePipelineHandler::generateConfiguration(Camera *camera, std::span<const Str
+ 			while (++next != sizes.end()) {
+ 				if (cur->max.width >= next->min.width &&
+ 				    cur->max.height >= next->min.height)
+-					cur->max = next->max;
++					cur->max = std::max(cur->max, next->max);
+ 				else if (++cur != next)
+ 					*cur = *next;
+ 			}
+diff --git a/src/libcamera/software_isp/software_isp.cpp b/src/libcamera/software_isp/software_isp.cpp
+index 627625b..43bf834 100644
+--- a/src/libcamera/software_isp/software_isp.cpp
++++ b/src/libcamera/software_isp/software_isp.cpp
+@@ -81,8 +81,8 @@ LOG_DEFINE_CATEGORY(SoftwareIsp)
+ SoftwareIsp::SoftwareIsp(PipelineHandler *pipe, const CameraSensor *sensor,
+ 			 ControlInfoMap *ipaControls)
+ 	: ispWorkerThread_("SWIspWorker"),
+-	  dmaHeap_(DmaBufAllocator::DmaBufAllocatorFlag::CmaHeap |
+-		   DmaBufAllocator::DmaBufAllocatorFlag::SystemHeap |
++	  /* Leave the small contiguous pool available for CAMSS capture. */
++	  dmaHeap_(DmaBufAllocator::DmaBufAllocatorFlag::SystemHeap |
+ 		   DmaBufAllocator::DmaBufAllocatorFlag::UDmaBuf)
+ {
+ 	if (!dmaHeap_.isValid()) {
+diff --git a/src/libcamera/stream.cpp b/src/libcamera/stream.cpp
+index be0c80c..dae7afb 100644
+--- a/src/libcamera/stream.cpp
++++ b/src/libcamera/stream.cpp
+@@ -222,6 +222,11 @@ std::vector<Size> StreamFormats::sizes(const PixelFormat &pixelformat) const
+ 		for (const Size &size : rangeDiscreteSizes)
+ 			if (limit.contains(size))
+ 				sizes.push_back(size);
++
++		/* PipeWire enumerates discrete sizes, including the native ISP crop. */
++		if (limit.contains(limit.max) &&
++		    std::find(sizes.begin(), sizes.end(), limit.max) == sizes.end())
++			sizes.push_back(limit.max);
+ 	}
+ 
+ 	std::sort(sizes.begin(), sizes.end());

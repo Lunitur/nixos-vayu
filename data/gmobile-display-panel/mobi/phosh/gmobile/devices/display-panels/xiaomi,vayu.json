@@ -1,0 +1,12 @@
+{
+  "name": "Xiaomi POCO X3 Pro",
+  "x-res": 1080,
+  "y-res": 2400,
+  "corner-radii": [80, 80, 80, 80],
+  "cutouts": [
+    {
+      "name": "front-camera",
+      "path": "M 516,52 a 24,24 0 1,0 48,0 a 24,24 0 1,0 -48,0 Z"
+    }
+  ]
+}

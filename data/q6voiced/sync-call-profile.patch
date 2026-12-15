@@ -1,0 +1,80 @@
+From: Vayu NixOS bringup <noreply@localhost>
+Subject: [PATCH] q6voiced: finish the call profile switch before opening PCMs
+
+Opening VoiceMMode1 before HiFi transitions to Voice Call freezes Vayu's
+microphone samples. Wait for callaudiod SelectMode to complete before
+opening either PCM, and return to the default mode after closing them.
+Run in the audio user's session so its callaudiod and PipeWire are used.
+
+---
+diff --git a/q6voiced.c b/q6voiced.c
+--- a/q6voiced.c
++++ b/q6voiced.c
+@@ -160,10 +160,51 @@
+ 		q6voiced_tone_route(v, false);
+ }
+ 
++static bool q6voiced_select_mode(dbus_uint32_t mode)
++{
++	DBusError error = DBUS_ERROR_INIT;
++	DBusConnection *connection;
++	DBusMessage *message = NULL, *reply = NULL;
++	dbus_bool_t success = FALSE;
++
++	connection = dbus_bus_get(DBUS_BUS_SESSION, &error);
++	if (!connection)
++		goto out;
++
++	message = dbus_message_new_method_call("org.mobian_project.CallAudio",
++		"/org/mobian_project/CallAudio", "org.mobian_project.CallAudio",
++		"SelectMode");
++	if (!message || !dbus_message_append_args(message, DBUS_TYPE_UINT32,
++						 &mode, DBUS_TYPE_INVALID))
++		goto out;
++
++	reply = dbus_connection_send_with_reply_and_block(connection, message,
++							10000, &error);
++	if (reply)
++		dbus_message_get_args(reply, &error, DBUS_TYPE_BOOLEAN, &success,
++				      DBUS_TYPE_INVALID);
++out:
++	if (!success)
++		fprintf(stderr, "Failed to select call audio mode %u: %s\n", mode,
++			dbus_error_is_set(&error) ? error.message : "request rejected");
++	if (reply)
++		dbus_message_unref(reply);
++	if (message)
++		dbus_message_unref(message);
++	if (connection)
++		dbus_connection_unref(connection);
++	dbus_error_free(&error);
++	return success;
++}
++
+ static void q6voiced_open(struct q6voiced *v)
+ {
+ 	if (v->tx)
+ 		return; /* Already active */
++
++	/* Profile switching probes capture hardware; finish it before voice starts. */
++	if (!q6voiced_select_mode(1))
++		return;
+ 
+ 	/* Runs before the voice path is set up, see q6voiced_start_tone(). */
+ 	q6voiced_start_tone(v);
+@@ -209,6 +250,7 @@
+ 		snd_pcm_close(v->rx);
+ 		v->rx = NULL;
+ 	}
++	q6voiced_select_mode(0);
+ }
+ 
+ static void q6voiced_close(struct q6voiced *v)
+@@ -220,6 +262,7 @@
+ 	snd_pcm_close(v->tx);
+ 	snd_pcm_close(v->rx);
+ 	v->rx = v->tx = NULL;
++	q6voiced_select_mode(0);
+ 
+ 	printf("PCM devices were closed.\n");
+ }

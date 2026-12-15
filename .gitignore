@@ -1,0 +1,7 @@
+.direnv/
+result
+result-*
+*.qcow2
+*.img
+!/images/uefi-huaxing.img
+!/images/uefi-tianma.img

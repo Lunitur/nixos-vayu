@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: CC0-1.0
+# S5K3T2 (vayu front) soft IPA tuning.
+# CCMs extracted from stock vayu Qualcomm chromatix
+# (com.qti.tuned.vayu_sunny_s5k3t2.bin, table @0x2abf0): row-major,
+# rows sum to 1, applied to white-balanced RGB, zero offsets.
+# CT labels = canonical illuminants for the chromatix CCT trigger bands
+# (H <=2500, A 2700-3200, TL84 3500-4350, D50 4650-5600, D65 6000+).
+%YAML 1.1
+---
+version: 1
+algorithms:
+  - BlackLevel:
+  - Awb:
+  - Ccm:
+      ccms:
+        - ct: 2300
+          ccm: [ 2.1482, -0.8026, -0.3455,
+                -0.1623,  1.1245,  0.0378,
+                -0.0551, -0.5808,  1.6360 ]
+        - ct: 2856
+          ccm: [ 1.6482, -0.3026, -0.3455,
+                -0.1623,  1.1245,  0.0378,
+                -0.0551, -0.5808,  1.6360 ]
+        - ct: 4000
+          ccm: [ 1.8742, -0.8154, -0.0588,
+                -0.1844,  1.3719, -0.1875,
+                 0.0688, -0.6127,  1.5439 ]
+        - ct: 5000
+          ccm: [ 1.5276, -0.5814,  0.0538,
+                -0.1205,  1.2484, -0.1279,
+                -0.0935, -0.5883,  1.6818 ]
+        - ct: 6500
+          ccm: [ 1.9068, -0.9722,  0.0654,
+                -0.2016,  1.4516, -0.2500,
+                -0.0300, -0.7510,  1.7810 ]
+  - Adjust:
+  - Agc:
+...
