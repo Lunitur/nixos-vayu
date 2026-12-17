@@ -52,7 +52,25 @@ lib.mkIf (cfg.enable && cfg.modem.enable) {
     requires = modemDependencies;
     after = modemDependencies;
     script = ''
-      state=/sys/class/remoteproc/${lib.escapeShellArg cfg.modem.remoteproc}/state
+      ${
+        if cfg.modem.remoteproc != null then
+          ''
+            state=/sys/class/remoteproc/${lib.escapeShellArg cfg.modem.remoteproc}/state
+          ''
+        else
+          ''
+            for name in /sys/class/remoteproc/remoteproc*/name; do
+              if [ -f "$name" ] && [ "$(cat "$name")" = modem ]; then
+                state="''${name%/name}/state"
+                break
+              fi
+            done
+            if [ -z "''${state:-}" ]; then
+              echo 'Modem remote processor is unavailable' >&2
+              exit 1
+            fi
+          ''
+      }
       if [ "$(cat "$state")" != running ]; then
         echo start > "$state"
       fi

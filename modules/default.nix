@@ -24,6 +24,7 @@ in
     ./telephony.nix
     ./camera.nix
     ./video.nix
+    ./sensors.nix
     ./bluetooth.nix
     ./haptics.nix
     ./usb-gadget.nix
@@ -47,9 +48,9 @@ in
     };
     modem.enable = subsystem "Enable the Qualcomm modem and SIM provisioning.";
     modem.remoteproc = lib.mkOption {
-      type = lib.types.str;
-      default = "remoteproc0";
-      description = "Remoteproc instance used to start the modem.";
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Remoteproc instance used to start the modem. By default, find it by name.";
     };
     gnss.enable = lib.mkOption {
       type = lib.types.bool;
@@ -63,6 +64,7 @@ in
       description = "Enable voice-call routing through callaudiod and q6voiced.";
     };
     video.enable = subsystem "Enable the Venus hardware video decoder using stock modem-partition firmware.";
+    sensors.enable = lib.mkEnableOption "Qualcomm Sensor Core support using stock Vayu firmware and calibration";
     camera.enable = subsystem "Enable the camera userspace stack.";
     bluetooth.enable = subsystem "Enable Bluetooth and initialize its controller address.";
     bluetooth.address = lib.mkOption {

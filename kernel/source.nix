@@ -1,9 +1,9 @@
 { fetchzip }:
 let
-  rev = "059cb28a9428f1c9c668649d5b382ad205064b5b";
+  rev = "c441c840908e1e70fffc116c956a080b02ea6c93";
 in
 fetchzip {
   name = "linux-vayu-source";
   url = "https://gitlab.nura.eco/Lunitur/linux-vayu/-/archive/${rev}/linux-vayu-${rev}.tar.gz";
-  hash = "sha256-CcgD5aRvYmIpNC+xLDjeUYm1Gux1/q4FU2wegjt4p/c=";
+  hash = "sha256-6r/DTaBVmx0Fn5uXSUYu+kmYtZAzZToGux3zv4ShAAs=";
 }

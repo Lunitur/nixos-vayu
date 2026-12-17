@@ -1,0 +1,28 @@
+/dts-v1/;
+/plugin/;
+
+/ {
+	compatible = "xiaomi,vayu";
+};
+
+/* Heap layout and VMIDs from the SM8150 FastRPC sensor bring-up by Robin Snyders. */
+&{/reserved-memory} {
+	sdsp_heap: fastrpc-shared-pool {
+		compatible = "shared-dma-pool";
+		size = <0x0 0x01000000>;
+		alloc-ranges = <0x0 0x00000000 0x0 0xffffffff>;
+		reusable;
+	};
+};
+
+&{/soc@0/remoteproc@2400000} {
+	firmware-name = "qcom/sm8150/xiaomi/vayu/slpi_vy.mdt";
+	status = "okay";
+
+	glink-edge {
+		fastrpc {
+			memory-region = <&sdsp_heap>;
+			qcom,vmids = <0x3 0x5 0x6>;
+		};
+	};
+};
