@@ -62,8 +62,8 @@ when Vayu is enabled. GNSS requires the modem. Calls require both modem and audi
 | `kernel.package` | `pkgs.vayuKernel` | Choose the kernel, modules and device trees |
 | `kernel.ccache.enable` | `false` | Cache kernel compilation on the build host |
 | `audio.enable` | `true` | Configure PipeWire and the Vayu ALSA UCM profile |
-| `modem.enable` | `true` | Start the modem and provision the highest populated SIM slot |
-| `modem.remoteproc` | `"remoteproc0"` | Select the modem's remote processor instance |
+| `modem.enable` | `true` | Use one primary USIM at a time in either slot |
+| `modem.remoteproc` | `null` | Find the modem by name or specify a remote processor instance |
 | `gnss.enable` | `modem.enable` | Allow standalone GPS, including without a SIM |
 | `telephony.enable` | `modem.enable && audio.enable` | Route voice calls with callaudiod and q6voiced |
 | `bluetooth.enable` | `true` | Enable Bluetooth and initialize the controller address |
@@ -76,6 +76,24 @@ USB tethering enables NetworkManager and IPv4 forwarding. The firewall
 trusts `usb0`. The serial console uses normal account authentication.
 
 Set `programs.feedbackd.enable = true;` to use the phone's vibration theme.
+
+## SIMs and calls
+
+Insert the cards before boot. ModemManager exposes one modem with two
+SIM slots. Only the primary SIM receives calls and SMS or provides mobile
+data. With two USIMs, choose **Primary SIM Slot** in Phosh's mobile network
+settings. Changing slots briefly disconnects the modem while it registers
+on the selected network.
+
+The phone remembers the selected slot across reboots. If that slot has no
+USIM or no selection has been saved, the service keeps a valid primary
+session or picks the first available USIM. Reboot after changing the tray.
+
+Use `mmcli -L` to find the modem number and `mmcli -m N` to check the SIM
+slots and registration. To switch from the command line, run
+`mmcli -m N --set-primary-sim-slot=2` (or `1`). The modem number may change
+after a switch. Check `journalctl -b -u vayu-uim-provision -u ModemManager`
+for provisioning and switch results.
 
 ## Phosh
 

@@ -72,6 +72,19 @@ in
     assert withDevelopmentKernel.boot.kernelPackages.kernel.drvPath == developmentKernel.drvPath;
     assert cachedKernel.boot.kernelPackages.kernel.stdenv.cc.cc.isCcache;
     check "vayu-kernel-development";
+  modem-provision =
+    let
+      inherit (enabled.systemd.services) ModemManager vayu-uim-provision;
+    in
+    assert
+      ModemManager.environment.VAYU_UIM_HELPER == toString vayu-uim-provision.serviceConfig.ExecStart;
+    assert builtins.elem "vayu-uim-provision.service" ModemManager.after;
+    assert !(withoutModem.systemd.services ? vayu-uim-provision);
+    pkgs.runCommand "vayu-modem-provision" { } ''
+      PYTHONPATH=${../data/modem} ${pkgs.python3}/bin/python3 -B ${./modem.py}
+      touch "$out"
+    '';
+  modemmanager = pkgs.vayuModemManager;
   # Retain the daemon's real startup/routing regression suite.
   callaudiod = pkgs.vayuCallaudiod;
   q6voiced = pkgs.vayuQ6voiced;

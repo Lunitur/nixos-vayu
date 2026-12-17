@@ -10,6 +10,12 @@ final: prev: {
     rev = "9240ae83a70189c7513666a245a72de2c7aaf698";
     hash = "sha256-mE0oUDrNd0+nw6I9yo8l17raFKjqHzJ9CFQAgoPN7UQ=";
   };
+  vayuModemManager = prev.modemmanager.overrideAttrs (old: {
+    patches = (old.patches or [ ]) ++ [
+      ./data/modem/netlink-completion.patch
+      ./data/modem/primary-sim.patch
+    ];
+  });
   vayuTqftpserv = prev.tqftpserv.overrideAttrs (old: {
     postPatch = (old.postPatch or "") + ''
       substituteInPlace translate.c --replace-fail \

@@ -6,6 +6,10 @@
 }:
 let
   cfg = config.hardware.vayu;
+  uimHelper = pkgs.writeShellScript "vayu-uim" ''
+    export PATH=${pkgs.libqmi}/bin:${pkgs.qrtr}/bin
+    exec ${pkgs.python3}/bin/python3 -u ${../data/modem/provision.py} "$@"
+  '';
   modemService = description: command: {
     inherit description;
     wantedBy = [ "multi-user.target" ];
@@ -26,7 +30,10 @@ let
   ++ lib.optional cfg.gnss.enable "vayu-gnss-setup.service";
 in
 lib.mkIf (cfg.enable && cfg.modem.enable) {
-  networking.modemmanager.enable = true;
+  networking.modemmanager = {
+    enable = true;
+    package = pkgs.vayuModemManager;
+  };
   environment.systemPackages = with pkgs; [
     rmtfs
     vayuTqftpserv
@@ -81,73 +88,17 @@ lib.mkIf (cfg.enable && cfg.modem.enable) {
     };
   };
 
-  # Firmware leaves the USIM in 'detected' until a primary GW session exists.
-  # Provision it before ModemManager probes to avoid false SIM-swap events.
   systemd.services.vayu-uim-provision = {
-    description = "Activate UIM provisioning session";
+    description = "Activate the primary Qualcomm SIM before modem discovery";
     wantedBy = [ "multi-user.target" ];
     requires = [ "modem-start.service" ];
     after = [ "modem-start.service" ];
-    before = [ "ModemManager.service" ];
-    path = [
-      pkgs.libqmi
-      pkgs.gnugrep
-      pkgs.gawk
-    ];
-    script = ''
-      # MM's slot scan lets the LAST active physical slot win
-      # (mm-shared-qmi.c load_sim_slots), and vayu firmware reports both
-      # slots active. Match that: pick the highest slot with a USIM,
-      # otherwise MM's primary SIM and our session disagree -> SIM-swap loop.
-      pick_slot() {
-        echo "$1" | awk '
-          /^Slot \[/                 { gsub(/[^0-9]/, "", $2); slot = $2; present = 0 }
-          /Card state:.*present/     { present = 1 }
-          /Application type:.*usim/  { usim = present }
-          /Application ID:/          { grab = usim; usim = 0 }
-          grab && /^[\t ]*[0-9A-F:]+$/ { gsub(/:/, ""); sel_slot = slot; sel_aid = $1; grab = 0 }
-          END { if (sel_slot) print sel_slot, sel_aid }
-        '
-      }
-      # Modem boot + SIM init takes a while, and slots enumerate at very
-      # different speeds (slot 2 can lag slot 1 by tens of seconds, and
-      # card *presence* itself lags — not just the app list). Poll until
-      # the slot pick has been stable for 20s; a late-appearing card
-      # resets the counter. Hard timeout ~3min, then best-effort.
-      status=""
-      sel=""
-      stable=0
-      for _ in $(seq 1 90); do
-        if status=$(qmicli -pd qrtr://0 --uim-get-card-status 2>/dev/null); then
-          cur=$(pick_slot "$status")
-          if [ -n "$cur" ]; then
-            if [ "$cur" = "$sel" ]; then
-              stable=$((stable + 1))
-            else
-              stable=0
-              sel="$cur"
-            fi
-            [ "$stable" -ge 10 ] && break
-          fi
-        fi
-        sleep 2
-      done
-      if [ -z "$sel" ]; then
-        echo "no present SIM with a USIM app; skipping"
-        exit 0
-      fi
-      slot=''${sel% *}
-      aid=''${sel#* }
-      if echo "$status" | grep -qE "Primary GW: +slot '$slot'"; then
-        echo "provisioning session already active on slot $slot"
-        exit 0
-      fi
-      echo "activating primary GW provisioning session: slot $slot aid $aid"
-      qmicli -pd qrtr://0 --uim-change-provisioning-session="session-type=primary-gw-provisioning,activate=yes,slot=$slot,aid=$aid"
-    '';
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;
+      StateDirectory = "vayu-uim";
+      TimeoutStartSec = "3min";
+      ExecStart = uimHelper;
     };
   };
 
@@ -168,6 +119,7 @@ lib.mkIf (cfg.enable && cfg.modem.enable) {
   };
 
   systemd.services.ModemManager = {
+    environment.VAYU_UIM_HELPER = toString uimHelper;
     after = managerDependencies;
     wants = managerDependencies;
     # Overriding the unit drops its upstream WantedBy symlink.
