@@ -3,7 +3,7 @@
 NixOS hardware support for the Xiaomi Poco X3 Pro (`vayu`), with optional
 profiles for Renegade UEFI and the Phosh mobile desktop.
 
-<!-- ![Poco X3 Pro running NixOS with Phosh](docs/vayu.jpg) -->
+![Poco X3 Pro running NixOS with Phosh](docs/vayu.png) 
 
 ## Hardware support
 
